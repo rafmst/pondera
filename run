@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: ./run [--mirror] [--watch]
+
+Build, install, and open Pondera on a USB-connected Android device.
+  --mirror  Show and control the device on this computer with scrcpy.
+  --watch   Rebuild when source files change and keep one mirror open.
+HELP
+}
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+mirror=false
+watch=false
+while (( $# )); do
+    case "$1" in
+        --mirror) mirror=true ;;
+        --watch) watch=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+# Honor configured tools and fall back to the standard SDK and Android Studio installs.
+if [[ -z ${ANDROID_HOME:-} ]]; then
+    export ANDROID_HOME="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}"
+fi
+if [[ -z ${JAVA_HOME:-} ]]; then
+    for jbr in "$HOME/.local/opt/android-studio/jbr" /opt/android-studio/jbr; do
+        if [[ -x "$jbr/bin/java" ]]; then
+            export JAVA_HOME="$jbr"
+            break
+        fi
+    done
+fi
+
+adb_bin="$ANDROID_HOME/platform-tools/adb"
+if [[ ! -x "$adb_bin" ]]; then
+    adb_bin=$(command -v adb) || fail 'adb is required. Install Android SDK Platform-Tools.'
+fi
+if [[ "$mirror" == true || "$watch" == true ]]; then
+    command -v scrcpy >/dev/null || fail 'scrcpy is required for --mirror and --watch.'
+fi
+if [[ "$watch" == true ]]; then
+    command -v python3 >/dev/null || fail 'Python 3 is required for --watch.'
+fi
+
+# Select the USB device once so install, launch, and mirroring all target the same phone.
+serial=$("$adb_bin" -d get-serialno) || fail 'Connect one Android phone over USB and authorize USB debugging.'
+deploy_app() {
+    local device=("$1" -s "$2")
+    ./gradlew :app:assembleDebug &&
+        "${device[@]}" install -r app/build/outputs/apk/debug/app-debug.apk &&
+        "${device[@]}" shell am start -W -n eu.rafms.pondera/.MainActivity
+}
+
+export ADB="$adb_bin"
+if [[ "$watch" == true ]]; then
+    export -f deploy_app
+    exec python3 scripts/watch.py "$serial"
+fi
+
+deploy_app "$adb_bin" "$serial"
+if [[ "$mirror" == true ]]; then
+    exec scrcpy --serial "$serial" --window-title Pondera
+fi

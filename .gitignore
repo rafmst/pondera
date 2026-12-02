@@ -1,3 +1,6 @@
 .gradle/
 .kotlin/
 build/
+
+# Local Android release credentials
+.signing/
